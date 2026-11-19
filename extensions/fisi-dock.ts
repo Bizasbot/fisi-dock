@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { ciLive, gitPushTool, readCi, type CiRuns } from "../lib/ci.ts";
-import { dockStatePath, readDockEnabled, readDockLook, readDockTheme, readDockThemeApplied, readMcpExpanded, writeDockEnabled, writeDockLook, writeMcpExpanded } from "../lib/dock-state.ts";
+import { dockEnabledHere, dockStatePath, readDockLook, readDockTheme, readDockThemeApplied, readMcpExpanded, writeDockEnabled, writeDockLook, writeMcpExpanded } from "../lib/dock-state.ts";
 import { headerPath, renderHeaderLine, renderNarrowHeader } from "../lib/header.ts";
 import { readHeadsUpGit, readOddPlans } from "../lib/heads-up.ts";
 import {
@@ -1140,7 +1140,7 @@ export default function fisiDock(pi: ExtensionAPI): void {
 	// repository; while off Fisi Dock stays dormant and Gentle Shell keeps
 	// everything, from the start of each session.
 	const statePath = () => dockStatePath(process.env, attempt(() => homedir()) ?? "");
-	let enabled = readDockEnabled(statePath());
+	let enabled = dockEnabledHere(statePath(), process.env);
 	let mcpExpanded = readMcpExpanded(statePath());
 	let currentRailHost: Host | undefined;
 	// The look picked in `/fisi-dock settings` (look settings S1, S5): read at each
@@ -1741,7 +1741,7 @@ export default function fisiDock(pi: ExtensionAPI): void {
 
 	pi.on("session_start", (_event, ctx) => {
 		stop();
-		enabled = readDockEnabled(statePath());
+		enabled = dockEnabledHere(statePath(), process.env);
 		look = readDockLook(statePath());
 		setLoaded(enabled);
 		if (!enabled || !ctx.hasUI) return;

@@ -24,6 +24,16 @@ export function readDockEnabled(path: string): boolean {
 	return readState(path)?.enabled !== false;
 }
 
+/**
+ * Whether the dock should draw in this process: the state file says on AND the host is not Gentleman Terminal, whose own
+ * rail and chat composer replace the dock (running both shows every block and the prompt twice). The app sets
+ * `GENTLEMAN_TERMINAL` (a token) and `TERM_PROGRAM=gentleman-terminal` on every pane it spawns; other terminals are untouched.
+ */
+export function dockEnabledHere(path: string, env: Record<string, string | undefined>): boolean {
+	const inGentlemanTerminal = (env.GENTLEMAN_TERMINAL ?? "") !== "" || env.TERM_PROGRAM === "gentleman-terminal";
+	return !inGentlemanTerminal && readDockEnabled(path);
+}
+
 /** The theme in use before `/fisi-dock on` (S7), for off to put back; undefined unless a non-empty string. */
 export function readDockTheme(path: string): string | undefined {
 	const theme = readState(path)?.theme;

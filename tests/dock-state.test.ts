@@ -203,3 +203,18 @@ test("mcpExpanded state: false by default, saved and restored correctly", (t) =>
 	assert.equal(readMcpExpanded(path), false, "after write false: false");
 });
 
+
+test("the dock stays dormant inside Gentleman Terminal (its own rail and composer replace it) and is untouched elsewhere", async (t) => {
+	const { dockEnabledHere } = await import("../lib/dock-state.ts");
+	const dir = mkdtempSync(join(tmpdir(), "fisi-dock-gt-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const path = join(dir, "state.json");
+	writeFileSync(path, '{"enabled":true}');
+	assert.equal(dockEnabledHere(path, {}), true, "plain terminal: follows the state file");
+	assert.equal(dockEnabledHere(path, { TERM_PROGRAM: "WezTerm" }), true, "another host");
+	assert.equal(dockEnabledHere(path, { GENTLEMAN_TERMINAL: "GT_1" }), false, "app token");
+	assert.equal(dockEnabledHere(path, { TERM_PROGRAM: "gentleman-terminal" }), false, "app TERM_PROGRAM");
+	assert.equal(dockEnabledHere(path, { GENTLEMAN_TERMINAL: "" }), true, "empty token is not the app");
+	writeFileSync(path, '{"enabled":false}');
+	assert.equal(dockEnabledHere(path, {}), false, "state file off stays off");
+});
