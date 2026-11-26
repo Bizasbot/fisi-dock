@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
+
+### Added
+
+- A `sessions` section in the side panel, under `agents`: one short row per other live Gentle Shell session with unfinished agents (read from Gentle Shell 4.9's presence headers every ~5 s), with a glyph, its name and its counts (`⠹2 ○1 !1`); an amber `!` and the highlight when one of its agents waits for you. At most 3 rows, then `+N more  /dock all`; `/dock` lists them all. It is the first section to step aside on short screens, and one more section in `/fisi-dock settings` (`8 of 8`); a look saved before it gets it right after `agents`. The settings menu keeps room for its longest list, so with the eighth section its preview sits one row lower on every screen. The narrow agents card adds a row for each session with a waiting agent, with its waiting time.
+
+### Changed
+
+- Tested with Gentle Shell 4.9.0.
+
+### Fixed
+
+- Subagent rows read Gentle Shell 4.9's presence activity files up to its 16 MiB limit (8 MiB before), and no longer take a stale file when Gentle Shell marks the session's activity too large to publish.
+- The welcome card finds Gentle Shell's version when the agent home is reached through a link: Gentle Shell 4.9 records it under the home's real path.
+
+## 0.5.2
 
 ### Added
 
@@ -13,6 +28,21 @@
 - The prompt box titles its top rule `prompt`, like the canvas artboard, where Gentle Shell paints its idle `waiting for input` (whole or clipped); a working label, an ODD phase, `queued` and any translated or custom idle label keep their words. The `↵ línea · ↵↵ enviar` hint of the artboard is not drawn: Enter sends.
 - The RDD row while watching reads `watching reviews · high-risk changes`, the artboard's wording.
 - Tested with Gentle Shell 4.8.0.
+
+### Fixed
+
+- A newer Fisi Dock taking over an older one keeps Gentle Shell's original part, so turning the dock off gives it back.
+- Repository names and changed paths with terminal control sequences are drawn without them in the heads-up and the changes list.
+- The state file is replaced in one step, so a failed write keeps the previous settings; `/fisi-dock on` that cannot save still gives the theme in use back on `off`. A symlinked state file keeps its link and its mode, and two saves in the same millisecond no longer get in each other's way.
+- CI keeps two workflows apart when their cleaned names match, and a detached HEAD clears the previous branch's runs and stops polling them. A `gh` too old to know a workflow's id still shows CI.
+- Agent start times are forgotten with the agent list, a continued agent's clock restarts, a refused continuation is rolled back, and a waiting agent's time keeps ticking in the narrow agents card.
+- Todo progress counts no longer keep stale numbers.
+- The heads-up re-checks a branch's merge verdict when the default branch moves to a new commit with the same tree, and does not list the current worktree as another one when Pi starts from a link to it.
+- An MCP tool counts for one server only, by its declared namespace, then the longest matching `mcp__<server>` prefix.
+- The settings menu keeps the selected row visible on short screens.
+- The branch row keeps its `↑N` when the heads-up section is hidden.
+- Clicks on the rows above the prompt box reach Gentle Shell at the right column, and the box comes back when a label that did not fit gets shorter.
+- Wide symbols such as `⌚` take two columns, and a combining mark stays with its base character when a line is cut.
 
 ## 0.5.1
 

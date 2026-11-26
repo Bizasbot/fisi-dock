@@ -55,7 +55,7 @@ It is a Pi package (an extension and its themes) that paints its own panel in Ge
 
 ## What you get
 
-- **Side panel** in the fullscreen rail, one framed section each, under the GENTLESHELL logo, with a fading divider line between the chat and the panel: `session` (project and branch, context meter, model profile and cost, Engram memory and MCP servers, and the skills Pi loaded, in that order; `/skills` or `ctrl+alt+s`, named on a muted line under the row, unfolds their names), `heads-up` (worktrees, unpushed commits, open plans), `ODD`, `RDD`, `CI` (GitHub Actions of the branch), `agents`, `todo` and `changes`. On short screens the least urgent rows and sections step aside first.
+- **Side panel** in the fullscreen rail, one framed section each, under the GENTLESHELL logo, with a fading divider line between the chat and the panel: `session` (project and branch, context meter, model profile and cost, Engram memory and MCP servers, and the skills Pi loaded, in that order; `/skills` or `ctrl+alt+s`, named on a muted line under the row, unfolds their names), `heads-up` (worktrees, unpushed commits, open plans), `ODD`, `RDD`, `CI` (GitHub Actions of the branch), `agents`, `sessions` (one short row per other Gentle Shell session with unfinished agents, with its counts), `todo` and `changes`. On short screens the least urgent rows and sections step aside first, `sessions` before all.
 - **Your own look**: `/fisi-dock settings` picks the rail logo, the section frames, the colors (`vivid`, `soft` or `light`), the accent, the divider, the motion and the sections shown and their order, with a live preview ([Look](#look)).
 - **Start screen**: a welcome card in place of Gentle Shell's rose banner (Gentle Shell's and Fisi Dock's versions, the project and branch, the commands to begin with), and Pi's list of loaded skills, prompts and extensions folded into one `loaded` box under it. Your expand key (`ctrl+o` by default) shows Pi's full listing; Pi's warnings always show.
 - **Prompt box**: Gentle Shell's prompt framed like the panel's sections, with the working label (`ODD exploring…`), the permission mode, the model and the effort on its top border. Your messages get the same frame.
@@ -81,7 +81,7 @@ Every section, row and data source is described in [docs/reference.md](docs/refe
 
 ## Requirements
 
-- **Gentle Shell** (the `gentle-pi` npm package). Fisi Dock is tested with **Gentle Shell 4.8.0**. It reads Gentle Shell's shared state by name and imports nothing from it, so on another version a part it no longer recognizes stops painting instead of breaking the session.
+- **Gentle Shell** (the `gentle-pi` npm package). Fisi Dock is tested with **Gentle Shell 4.9.0**. It reads Gentle Shell's shared state by name and imports nothing from it, so on another version a part it no longer recognizes stops painting instead of breaking the session.
 - **Node.js 22.19 or later** (the one Gentle Shell runs on).
 - **Fullscreen mode** for the side panel, with a terminal at least 140 columns wide; narrower terminals get the strip, the cards and `/dock`.
 - Optional: **`git`** for branch, changes and heads-up; **GitHub CLI (`gh`)**, signed in, for the `CI` section; **Gentle AI** for the `RDD` switch; **gentle-engram** (Gentle Shell's Engram package) for a connected `memory` row; MCP servers in Pi's `mcp.json` for the `mcp` rows. A missing tool only leaves its section out or says so in its row.
@@ -96,9 +96,9 @@ Install it into Gentle Shell from GitHub, so it loads every time Gentle Shell st
 gentle-shell install git:github.com/fisidj/fisi-dock
 ```
 
-Without a tag you follow the `main` branch. Releases are tagged `vX.Y.Z` and listed on the [Releases page](https://github.com/fisidj/fisi-dock/releases); the latest is `v0.5.1`. To pin one, add `@<tag>` to the source: `gentle-shell install git:github.com/fisidj/fisi-dock@v0.5.1`. Pi keeps a pinned tag: updates do not move it.
+Without a tag you follow the `main` branch. Releases are tagged `vX.Y.Z` and listed on the [Releases page](https://github.com/fisidj/fisi-dock/releases); the latest is `v0.6.0`. To pin one, add `@<tag>` to the source: `gentle-shell install git:github.com/fisidj/fisi-dock@v0.6.0`. Pi keeps a pinned tag: updates do not move it.
 
-Fisi Dock is also on npm: `gentle-shell install npm:fisi-dock`, pinned with `npm:fisi-dock@0.5.1`.
+Fisi Dock is also on npm: `gentle-shell install npm:fisi-dock`, pinned with `npm:fisi-dock@0.6.0`.
 
 If you run Gentle Shell with `--link` (Pi's own home instead of the launcher's isolated one), install it there instead: `gentle-shell --link install git:github.com/fisidj/fisi-dock`.
 
@@ -155,7 +155,7 @@ Gentle Shell and Pi controls that change what Fisi Dock shows:
 | `accent` | `pink`: Fisi Dock's pink | `teal` · `lilac` · `amber` · `green` |
 | `divider` | `medium`: the fading line between the chat and the rail | `off`: no line, its column stays blank so the panel does not move · `subtle`: dimmer · `strong`: brighter |
 | `motion` | `on`: spinners, the ODD orb, the prompt label wave and petal, and new rows' entrance move | `off`: all of them stand still on one frame and new rows appear at once |
-| `sections` | `7 of 7`: every section, in today's order | Hide or reorder `heads-up`, `odd`, `rdd`, `ci`, `agents`, `todo` and `changes` |
+| `sections` | `8 of 8`: every section, in today's order | Hide or reorder `heads-up`, `odd`, `rdd`, `ci`, `agents`, `sessions`, `todo` and `changes` |
 
 What each one reaches:
 

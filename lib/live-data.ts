@@ -152,11 +152,15 @@ export function todoFromProgress(event: unknown, sessionId: string, previous: To
 	if (!value || value.sessionId !== sessionId || done === undefined || total === undefined) return previous;
 	if (total === 0) return undefined;
 	const active = typeof value.current === "string" && value.current ? value.current : undefined;
-	const next = previous?.next !== undefined && previous.next !== active ? previous.next : undefined;
-	const shown = (active !== undefined ? 1 : 0) + (next !== undefined ? 1 : 0);
 	const list = previous?.tasks;
 	const same = list !== undefined && list.length === total && list.filter((task) => task.state === "done").length === done && list.find((task) => task.state === "active")?.title === active;
-	return { done, total, ...(active !== undefined ? { active } : {}), ...(next !== undefined ? { next } : {}), more: Math.max(0, total - done - shown), ...(same ? { tasks: list } : {}) };
+	// A list that still matches says which tasks are open; otherwise every task not done is (S13).
+	const open = same ? list.filter((task) => task.state !== "done" && task.state !== "dropped").length : total - done;
+	// The remembered next task stays only while an open task is left for it besides the active one (S12).
+	const room = open - (active !== undefined ? 1 : 0);
+	const next = room > 0 && previous?.next !== undefined && previous.next !== active ? previous.next : undefined;
+	const shown = (active !== undefined ? 1 : 0) + (next !== undefined ? 1 : 0);
+	return { done, total, ...(active !== undefined ? { active } : {}), ...(next !== undefined ? { next } : {}), more: Math.max(0, open - shown), ...(same ? { tasks: list } : {}) };
 }
 
 // --- Gentle Shell events -----------------------------------------------------
@@ -281,6 +285,8 @@ export interface LiveParts {
 	todo?: TodoInfo;
 	odd?: OddInfo;
 	agents?: AgentInfo[];
+	/** The other live sessions with unfinished agents (peer-agents 02, lib/sessions.ts readPeerSessions); undefined or [] draws no section. */
+	sessions?: PeerSessionInfo[];
 	changes?: ChangeInfo[];
 	/** Heads-up sources (S14). */
 	worktrees?: string[];
@@ -318,13 +324,13 @@ export interface LiveParts {
  * True while the panel draws a running spinner (S31): a running agent, an
  * active todo task while a run is active, or a review that runs or waits for
  * the user (S50; its m:ss ticks with the spinner), or a running CI check
- * (S64, the same). A task left in progress after the run settled shows the
+ * (S64, the same), or another session's running agents (the sessions section, peer-agents 02). A task left in progress after the run settled shows the
  * still frame (L61).
  */
 export function runsSpinner(model: PanelModel, runActive = true): boolean {
 	const todo = model.todo;
 	const activeTask = runActive && todo !== undefined && todo.total > 0 && (todo.active !== undefined || (todo.tasks?.some((task) => task.state === "active") ?? false));
-	return activeTask || (model.agents?.some((agent) => agent.state === "running") ?? false) || rddLive(model.rdd) || ciRunning(model.ci);
+	return activeTask || (model.agents?.some((agent) => agent.state === "running") ?? false) || (model.sessions?.some((session) => session.running > 0) ?? false) || rddLive(model.rdd) || ciRunning(model.ci);
 }
 
 // --- row entrance (S54) -----------------------------------------------------
@@ -454,6 +460,7 @@ function snapshotOf(parts: LiveParts, now: number): PanelModel {
 		...(parts.todo ? { todo: parts.todo } : {}),
 		...(parts.odd && parts.odd.steps.length > 0 ? { odd: parts.odd } : {}),
 		...(agents ? { agents } : {}),
+		...(parts.sessions?.length ? { sessions: parts.sessions } : {}),
 		...(parts.changes ? { changes: parts.changes } : {}),
 		...(rdd ? { rdd } : {}),
 		...(ci ? { ci } : {}),

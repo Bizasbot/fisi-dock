@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -41,6 +41,7 @@ import { renderChipsLine, renderPromptLine, type PromptLineModel } from "../lib/
 import { reduceReviews, reviewSnapshot, withTrail, type RddRow } from "../lib/rdd.ts";
 import { createReviewModeReader, gentleAiBinary, REVIEW_MODE_TIMEOUT_MS } from "../lib/rdd-mode.ts";
 import { trailEnd, trailStart, type ReviewTrail } from "../lib/rdd-detail.ts";
+import { readPeerSessions, SESSIONS_POLL_MS, type WaitingCache } from "../lib/sessions.ts";
 import { reduceSettings, renderSettings, settingsAction, type SettingsAction, type SettingsState } from "../lib/settings-menu.ts";
 import { skillsFromCommands } from "../lib/skills.ts";
 import { createSlotTakeover, EMPTIED_PARTS, emptyPart, railOwnsHost, SIDEBAR_STATE } from "../lib/slot.ts";
@@ -644,6 +645,8 @@ interface LiveSession {
 	readRddMode(): void;
 	/** Seeds the unfinished subagent tasks from Gentle Shell's presence activity file once (S87, after a reload). */
 	readSubagents(): void;
+	/** Reads the other sessions' presence headers once (peer-agents 02); the poll timer does it every SESSIONS_POLL_MS after. */
+	readSessions(): void;
 	/** Gentle Shell's live permission mode, undefined until known. */
 	permissionMode(): string | undefined;
 	/** A run settled (true) or a new request started (false): todo-left warning. */
@@ -691,6 +694,9 @@ function startLive(pi: ExtensionAPI, ctx: ExtensionContext, look: () => Look, sk
 		// A run starting or settling may leave the drawn model as it was and still
 		// start or stop the todo spinner (L61), so this runs on every patch.
 		spinner.sync(store.spinning(), store.entering());
+		// A waiting agent of this session, or of another one whose time shows on the narrow card, keeps the clock going.
+		const model = store.model();
+		waiting.sync((model.agents?.some((agent) => agent.state === "waiting") ?? false) || (model.sessions?.some((peer) => peer.waiting > 0 && peer.waitingSince !== undefined) ?? false));
 	};
 	// Running spinners (S31): a wall-clock timer only while one is drawn; each
 	// new frame changes the store digest, so the rail memo and the strip repaint.
@@ -701,6 +707,22 @@ function startLive(pi: ExtensionAPI, ctx: ExtensionContext, look: () => Look, sk
 		motion: orbMotion,
 		onFrame: (frame) => apply({ spinner: frame }),
 	});
+	// A waiting agent (S31): its elapsed time ticks, but the spinner clock does not
+	// run for it. One repaint a second, only while an agent waits; stopped when none
+	// does and on dispose. The spinner clock above is left as it is.
+	let waitTimer: ReturnType<typeof setInterval> | undefined;
+	const waiting = {
+		sync(active: boolean) {
+			if (active && !waitTimer && !disposed) {
+				waitTimer = setInterval(() => attempt(() => host?.requestRender()), 1000);
+				(waitTimer as { unref?(): void }).unref?.();
+			} else if (!active && waitTimer) waiting.stop();
+		},
+		stop() {
+			if (waitTimer) clearInterval(waitTimer);
+			waitTimer = undefined;
+		},
+	};
 	// The prompt label's color wave (S90): by the clock, only while Gentle Shell scans its
 	// label; with motion off one still moment and no timer (look-more S2).
 	const wave = createWaveClock({
@@ -805,11 +827,13 @@ function startLive(pi: ExtensionAPI, ctx: ExtensionContext, look: () => Look, sk
 	let branch: string | undefined;
 	let gitRead = false;
 	let ciRuns: CiRuns | undefined;
+	// The installed gh, learned by readCi; kept for this session, so an older gh costs one call per poll even with no runs (S39).
+	const ciMode: CiMode = {};
 	let ciReadAt = Date.now();
 	const ci = createSerialRefresh(async () => {
 		if (disposed || !cwd) return;
 		const at = branch;
-		const read = at === undefined ? null : await readCi((args) => pi.exec("gh", args, { cwd, timeout: GH_TIMEOUT_MS }), at, ciRuns);
+		const read = at === undefined ? null : await readCi((args) => pi.exec("gh", args, { cwd, timeout: GH_TIMEOUT_MS }), at, ciRuns, undefined, ciMode);
 		ciReadAt = Date.now();
 		if (disposed || read === undefined || branch !== at) return;
 		ciRuns = read ?? undefined;
@@ -817,11 +841,18 @@ function startLive(pi: ExtensionAPI, ctx: ExtensionContext, look: () => Look, sk
 	});
 	const git = createSerialRefresh(async () => {
 		if (disposed || !cwd) return;
-		const exec = (args: string[]) => pi.exec("git", args, { cwd, timeout: GIT_TIMEOUT_MS });
+		// A branch command that succeeded and answered HEAD is a detached checkout
+		// (S22); one that failed or timed out says nothing (S66).
+		let detached = false;
+		const exec = async (args: string[]) => {
+			const result = await pi.exec("git", args, { cwd, timeout: GIT_TIMEOUT_MS });
+			if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") detached = result.code === 0 && result.stdout.trim() === "HEAD";
+			return result;
+		};
 		const session = await readGit(exec);
 		apply(session);
 		const first = !gitRead;
-		const moved = session.branch !== undefined && session.branch !== branch;
+		const moved = (session.branch !== undefined && session.branch !== branch) || (detached && branch !== undefined);
 		gitRead = true;
 		if (moved) branch = session.branch;
 		if (moved && ciRuns) {
@@ -964,6 +995,22 @@ function startLive(pi: ExtensionAPI, ctx: ExtensionContext, look: () => Look, sk
 		pruneAgents();
 	}, IDLE_REFRESH_MS);
 	(idle as { unref?(): void }).unref?.();
+	// Other sessions (peer-agents 02): their presence headers, read off the render
+	// path every SESSIONS_POLL_MS while our panel, strip or header is on screen (the
+	// sidebar state on the host terminal), also during a run. A serial read, like the
+	// others, applied when it returns: unchanged data is no change to the store, so it
+	// repaints nothing. The timer is unref'd and stops on dispose.
+	const peerTimes: WaitingCache = new Map();
+	const sessions = createSerialRefresh(async () => {
+		if (disposed) return;
+		const peers = await readPeerSessions(presenceHome(), sessionId, Date.now(), peerTimes);
+		if (!disposed) apply({ sessions: peers });
+	});
+	const sessionsTimer = setInterval(() => {
+		if (disposed || !(host?.terminal as Record<symbol, unknown> | undefined)?.[SIDEBAR_STATE]) return;
+		sessions();
+	}, SESSIONS_POLL_MS);
+	(sessionsTimer as { unref?(): void }).unref?.();
 	// Permission mode (S84): Gentle Shell answers the request synchronously
 	// within the emit; a reply after that, or a second one, is disposed unused.
 	// The mode is read through the adapter, never guessed; the adapter's
@@ -1070,6 +1117,7 @@ function startLive(pi: ExtensionAPI, ctx: ExtensionContext, look: () => Look, sk
 				if (!disposed && subagents.seed(tasks)) syncAgents();
 			}).catch(() => {});
 		},
+		readSessions: sessions,
 		permissionMode: () => permissionMode,
 		runStartedAt: () => (store.runActive() ? runStartedAt : undefined),
 		setSettled: (settled) => {
@@ -1109,6 +1157,7 @@ function startLive(pi: ExtensionAPI, ctx: ExtensionContext, look: () => Look, sk
 		dispose: () => {
 			clearInterval(idle);
 			clearInterval(ciTimer);
+			clearInterval(sessionsTimer);
 			for (const timer of pushTimers) clearTimeout(timer);
 			pushTimers.clear();
 			if (detailsTimer !== undefined) clearTimeout(detailsTimer);
@@ -1116,6 +1165,7 @@ function startLive(pi: ExtensionAPI, ctx: ExtensionContext, look: () => Look, sk
 			pushCalls.clear();
 			odd.dispose();
 			spinner.dispose();
+			waiting.stop();
 			wave.dispose();
 			logoClock.dispose();
 			disposed = true;
@@ -1174,7 +1224,7 @@ export default function fisiDock(pi: ExtensionAPI): void {
 		// Shell Pi keeps its own header.
 		if (!gentleShellLoaded()) return () => {};
 		const home = agentHomeDir(process.env, attempt(() => homedir()) ?? "");
-		const version = shellVersion(attempt(() => readFileSync(join(dirname(home), "config.json"), "utf8")), home);
+		const version = shellVersion(attempt(() => readFileSync(join(dirname(home), "config.json"), "utf8")), home, attempt(() => realpathSync(home)));
 		// Fisi Dock's own version, from the package.json beside this extension's folder;
 		// unreadable, the card names the brand alone.
 		const dockVersion = attempt(() => {
@@ -1368,6 +1418,7 @@ export default function fisiDock(pi: ExtensionAPI): void {
 		session.readMode();
 		session.readRddMode();
 		session.readSubagents();
+		session.readSessions();
 		// Rows already there now (replayed todo, running jobs) stay still; new ones enter (S54).
 		session.store.loaded();
 		syncPaletteFromDisk();
@@ -1445,7 +1496,7 @@ export default function fisiDock(pi: ExtensionAPI): void {
 		// followed by Fisi Dock's agents card (S35) and todo card (S28). The card
 		// headers have the agent count and `d/t`, so the strip leaves those
 		// segments out while a card shows (S8). Agent times tick on the spinner's
-		// repaints; the second is part of the memo key while agents run.
+		// repaints; the second is part of the memo key while agents run or wait.
 		ctx.ui.setWidget(
 			STRIP_KEY,
 			(tui: Host) => {
@@ -1460,7 +1511,7 @@ export default function fisiDock(pi: ExtensionAPI): void {
 						const running = model.agents?.some((agent) => agent.state === "running") ?? false;
 						const key = `${width}:${lookKey(look)}:${session.store.digest()}:${running ? Math.floor(now / 1000) : ""}:${getPaletteToken()}`;
 						if (drawn?.key !== key) {
-							const agents = renderAgentsCard(model.agents, width, model.spinner, now, look.colors, look.motion);
+							const agents = renderAgentsCard(model.agents, width, model.spinner, now, look.colors, look.motion, model.sessions);
 							const todo = renderTodoCard(model.todo, width, model.spinner, look.colors, look.motion, look.accent);
 							drawn = { key, lines: [...renderStrip(model, width, { todo: todo.length === 0, agents: agents.length === 0, motion: look.motion, colors: look.colors }), ...agents, ...todo] };
 						}
@@ -1841,9 +1892,10 @@ export default function fisiDock(pi: ExtensionAPI): void {
 			if (next) look = readDockLook(path);
 			const dockTheme = themeNameFor(look.colors, look.accent);
 			const inUse = attempt(() => ctx.ui.theme.name);
-			const remembered = next && typeof inUse === "string" && inUse !== "" && !isDockTheme(inUse) ? inUse : readDockTheme(path);
+			const remembered = next && typeof inUse === "string" && inUse !== "" && !isDockTheme(inUse) ? inUse : ((next ? undefined : unsavedTheme) ?? readDockTheme(path));
 			const applied = readDockThemeApplied(path);
 			const saved = writeDockEnabled(path, next, remembered, applied);
+			unsavedTheme = next && !saved ? remembered : undefined;
 			stop();
 			setLoaded(next);
 			if (next && ctx.hasUI) start(ctx);

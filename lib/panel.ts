@@ -2,7 +2,7 @@ import { ciLive } from "./ci.ts";
 import { entranceFlash, entranceText, type EntrancePiece } from "./entrance.ts";
 import { type Accent, type ColorMode, DEFAULT_SECTIONS, type DividerLevel, type FrameStyle, type LogoStyle, type MotionMode, type SectionId, type SectionSetting } from "./look.ts";
 import { renderLogo } from "./logo.ts";
-import { fitDetail } from "./odd-detail.ts";
+import { fitDetail, printable } from "./odd-detail.ts";
 import { orbAt, orbOf, orbWidth, shimmerText, spinnerAt } from "./orbs.ts";
 import type { AgentInfo, ChangeInfo, CiCheck, CiInfo, FooterInfo, HeadsUpWarning, McpServerInfo, OddInfo, PamcInfo, PanelModel, RddInfo, RddReview, SessionInfo, SkillInfo, SkillScope, SkillsInfo, TodoInfo, TodoTask } from "./panel-model.ts";
 import { shortAgentModel } from "./prompt-line.ts";
@@ -40,6 +40,8 @@ const ODD_CAP = 6;
 const HEADS_UP_CAP = 5;
 /** CI workflows past this many collapse into one "+N more" row (S64). */
 const CI_CAP = 6;
+/** Sessions rows (peer-agents 02): up to this many, then one "+N more · /dock all" row. */
+const SESSIONS_CAP = 3;
 
 const muted = (text: string) => fg(palette.muted, text);
 const plainText = (text: string) => fg(palette.text, text);
@@ -466,9 +468,12 @@ export function warningGlyph(kind: HeadsUpWarning["kind"]): string {
 	return WARNING_GLYPH[kind] ?? WARNING_GLYPH.worktrees;
 }
 
+/** The warnings the heads-up section draws: all up to the cap, else one fewer than the cap and a "+N more" row. */
+const shownWarnings = (warnings: HeadsUpWarning[]): HeadsUpWarning[] => (warnings.length > HEADS_UP_CAP ? warnings.slice(0, HEADS_UP_CAP - 1) : warnings);
+
 function headsUpSection(warnings: HeadsUpWarning[], width: number): Section | undefined {
 	if (warnings.length === 0) return undefined;
-	const shown = warnings.length > HEADS_UP_CAP ? warnings.slice(0, HEADS_UP_CAP - 1) : warnings;
+	const shown = shownWarnings(warnings);
 	const rows = shown.map((warning) => ({
 		text: item(warningGlyph(warning.kind), (rest) => plainText(ellipsize(warning.text, rest)), width),
 	}));
@@ -505,7 +510,8 @@ function taskRows(tasks: TodoTask[], width: number, spinner?: number, entrance?:
 const RAIL_TASKS = 8;
 const RAIL_TASK_WINDOW = 7;
 
-function moreTodoRow(more: number, width: number): Row {
+/** The `+N more` row with `/dock all` flush right, for the lists the rail cuts: the todo tasks, the sessions and the agents card. */
+function moreDockRow(more: number, width: number): Row {
 	return { text: item(" ", (rest) => spread(muted(`+${more} more`), `${plainText("/dock")}${muted(" all")}`, rest), width) };
 }
 
@@ -528,7 +534,7 @@ function railTaskRows(tasks: TodoTask[], width: number, spinner?: number, entran
 		rows.push({ text: item(fg(palette.green, "✓"), (rest) => muted(ellipsize(label, rest)), width) });
 	}
 	rows.push(...taskRows(tasks.slice(start, end), width, spinner, entrance, pink));
-	if (end < tasks.length) rows.push(moreTodoRow(tasks.length - end, width));
+	if (end < tasks.length) rows.push(moreDockRow(tasks.length - end, width));
 	return rows;
 }
 
@@ -561,7 +567,7 @@ function todoSection(todo: TodoInfo, width: number, expanded = false, spinner?: 
 	}
 	if (todo.active) rows.push(activeTaskRow(todo.active, width, spinner, todo.entrance, pink));
 	if (todo.next) rows.push({ text: item(fg(palette.faint, "○"), (rest) => plainText(ellipsize(todo.next!, rest)), width) });
-	if (todo.more > 0) rows.push(moreTodoRow(todo.more, width));
+	if (todo.more > 0) rows.push(moreDockRow(todo.more, width));
 	return { title: "todo", color, right, rows };
 }
 
@@ -875,9 +881,11 @@ function fileLabel(name: string, folder: string, width: number): string {
 
 function changeRow(change: ChangeInfo, width: number): Row {
 	const kind = CHANGE_KIND[change.status] ?? CHANGE_KIND.M;
-	const slash = change.path.lastIndexOf("/");
-	const name = change.path.slice(slash + 1);
-	const folder = change.path.slice(0, slash + 1);
+	// File names come from the repository: drop terminal controls before they reach a row (S4).
+	const path = printable(change.path);
+	const slash = path.lastIndexOf("/");
+	const name = path.slice(slash + 1);
+	const folder = path.slice(0, slash + 1);
 	// git has no line counts for untracked files: a word says what happened instead of +0 -0.
 	const right = kind.word
 		? fg(kind.color, kind.word)
@@ -1031,7 +1039,7 @@ export interface PanelOptions {
 	listsExpanded?: boolean;
 	/** /dock only (S52): every kept ODD step after the request settled, instead of the summary row. */
 	oddExpanded?: boolean;
-	/** Rows available on screen (S34, S38, S50, S52, S64, S77): the odd and rdd spacer rows and the muted CI lines, then changes, then an all-passed CI, then a CI that runs, waits or failed, then rdd with all but the latest odd step drop until the panel fits. No limit when absent. */
+	/** Rows available on screen (S34, S38, S50, S52, S64, S77): the sessions section, then the odd and rdd spacer rows and the muted CI lines, then changes, then an all-passed CI, then a CI that runs, waits or failed, then rdd with all but the latest odd step drop until the panel fits. No limit when absent. */
 	maxRows?: number;
 	/** Display all MCP servers without summary row (S5 override). */
 	mcpExpanded?: boolean;
@@ -1074,6 +1082,8 @@ export function stillModel(model: PanelModel): PanelModel {
 }
 
 interface Shape {
+	/** The sessions section (peer-agents 02): the first part to step aside. */
+	sessions: boolean;
 	/** The `│` rows between ODD steps and between RDD reviews. */
 	spacers: boolean;
 	/** The muted line under each finished ODD step (S60); the active step keeps its own until `rdd` drops. */
@@ -1092,14 +1102,15 @@ interface Shape {
 	rdd: boolean;
 }
 
-/** Full panel first, then one more part left out per step; the logo, session, heads-up, ODD, todo (even empty, S94) and agents never drop (S38, S52). Each step names its sections, so it holds in any order (look-more S6). */
+/** Full panel first, then one more part left out per step, sessions first; the logo, session, heads-up, ODD, todo (even empty, S94) and agents never drop (S38, S52). Each step names its sections, so it holds in any order (look-more S6). */
 const SHAPES: Shape[] = [
-	{ spacers: true, oddDetails: true, rddDetails: true, ciDetails: true, changes: true, settledCi: true, ci: true, rdd: true },
-	{ spacers: false, oddDetails: false, rddDetails: false, ciDetails: false, changes: true, settledCi: true, ci: true, rdd: true },
-	{ spacers: false, oddDetails: false, rddDetails: false, ciDetails: false, changes: false, settledCi: true, ci: true, rdd: true },
-	{ spacers: false, oddDetails: false, rddDetails: false, ciDetails: false, changes: false, settledCi: false, ci: true, rdd: true },
-	{ spacers: false, oddDetails: false, rddDetails: false, ciDetails: false, changes: false, settledCi: false, ci: false, rdd: true },
-	{ spacers: false, oddDetails: false, rddDetails: false, ciDetails: false, changes: false, settledCi: false, ci: false, rdd: false },
+	{ sessions: true, spacers: true, oddDetails: true, rddDetails: true, ciDetails: true, changes: true, settledCi: true, ci: true, rdd: true },
+	{ sessions: false, spacers: true, oddDetails: true, rddDetails: true, ciDetails: true, changes: true, settledCi: true, ci: true, rdd: true },
+	{ sessions: false, spacers: false, oddDetails: false, rddDetails: false, ciDetails: false, changes: true, settledCi: true, ci: true, rdd: true },
+	{ sessions: false, spacers: false, oddDetails: false, rddDetails: false, ciDetails: false, changes: false, settledCi: true, ci: true, rdd: true },
+	{ sessions: false, spacers: false, oddDetails: false, rddDetails: false, ciDetails: false, changes: false, settledCi: false, ci: true, rdd: true },
+	{ sessions: false, spacers: false, oddDetails: false, rddDetails: false, ciDetails: false, changes: false, settledCi: false, ci: false, rdd: true },
+	{ sessions: false, spacers: false, oddDetails: false, rddDetails: false, ciDetails: false, changes: false, settledCi: false, ci: false, rdd: false },
 ];
 
 /** Light is drawn in vivid, then painted (look-more S5). */
@@ -1116,7 +1127,6 @@ function panelLines(moving: PanelModel, width: number, options: PanelOptions): s
 	if (columns === 0) return [];
 	const model = options.motion === "off" ? stillModel(moving) : moving;
 	const inner = columns - 4;
-	const unpushed = model.headsUp?.some((warning) => warning.kind === "unpushed") ?? false;
 	// A check that runs, waits or failed keeps CI on screen longer (S77).
 	const ciUrgent = ciLive(model.ci) || (model.ci?.checks.some((check) => check.state === "failed") ?? false);
 	const frames = options.frames ?? "faded";
@@ -1124,6 +1134,8 @@ function panelLines(moving: PanelModel, width: number, options: PanelOptions): s
 	const accent = options.accent;
 	// Session first, then the shown sections in the saved order (look-more S6).
 	const order = (options.sections ?? DEFAULT_SECTIONS).filter((section) => section.shown).map((section) => section.id);
+	// ↑N leaves the branch only when the heads-up that says it is drawn: the section shown and the warning among those it draws (not behind its cap).
+	const unpushed = order.includes("heads-up") && (shownWarnings(model.headsUp ?? []).some((warning) => warning.kind === "unpushed"));
 	const draw = (shape: Shape, gaps: boolean) => {
 		const parts: Record<SectionId, () => Section | undefined> = {
 			"heads-up": () => model.headsUp && headsUpSection(model.headsUp, inner),
@@ -1214,6 +1226,8 @@ export function renderTodoCard(todo: TodoInfo | undefined, width: number, spinne
 
 /** Agent names past this many cells are cut, so the tasks keep one column. */
 const AGENT_NAME_CAP = 12;
+/** What another session's row on the agents card says in the task column (peer-agents 02). */
+const PEER_WAITING_TASK = "waits for you";
 
 /**
  * The live agents alone, framed to `width` (S35): narrow screens show it
@@ -1222,26 +1236,41 @@ const AGENT_NAME_CAP = 12;
  * name, task and the time since `startedAt` at `now`, left out when the start
  * is unknown. Up to 4 rows, then `+N more`. Queued and finished agents are
  * not listed; [] when nothing runs. Motion off holds the still frame and plays no
- * entrance (look-more S2).
+ * entrance (look-more S2). `sessions` (peer-agents 02): each other session with a
+ * waiting agent adds one row after this session's agents, highlighted, with the
+ * amber `!`, its name in teal, `waits for you` and its waiting time when known; the
+ * count and the 4-row cap cover both kinds, and a waiting session alone still draws the card.
  */
-export function renderAgentsCard(agents: AgentInfo[] | undefined, width: number, moving: number | undefined, now: number, colors?: ColorMode, motion?: MotionMode): string[] {
+export function renderAgentsCard(agents: AgentInfo[] | undefined, width: number, moving: number | undefined, now: number, colors?: ColorMode, motion?: MotionMode, sessions?: PeerSessionInfo[]): string[] {
 	const columns = Math.max(0, Math.floor(width));
 	const still = motion === "off";
 	const spinner = still ? undefined : moving;
 	const running = (agents ?? []).filter(agentLive).map((agent) => (still ? { ...agent, entrance: undefined } : agent));
-	if (columns === 0 || running.length === 0) return [];
+	const waiting = busyPeers(sessions).filter((peer) => peer.waiting > 0);
+	const total = running.length + waiting.length;
+	if (columns === 0 || total === 0) return [];
 	const inner = columns - 4;
 	const shown = running.slice(0, LIST_CAP);
-	const nameWidth = Math.min(AGENT_NAME_CAP, Math.max(...shown.map((agent) => visibleWidth(agent.name))));
+	const shownPeers = waiting.slice(0, LIST_CAP - shown.length);
+	const names = [...shown.map((agent) => agent.name), ...shownPeers.map((peer) => peer.name)];
+	const nameWidth = Math.min(AGENT_NAME_CAP, Math.max(...names.map((name) => visibleWidth(name))));
 	const rows: Row[] = shown.map((agent) => {
 		const name = padEnd(ellipsize(agent.name, nameWidth), nameWidth);
 		const time = agentTime(agent, now);
 		return { text: item(agentGlyph(agent.state, spinner, agent.entrance), (rest) => agentRow(agent, agentText(name, agent.task, agent.entrance), time, rest), inner) };
 	});
-	const hidden = running.length - shown.length;
-	if (hidden > 0) rows.push({ text: item(" ", (rest) => spread(muted(`+${hidden} more`), `${plainText("/dock")}${muted(" all")}`, rest), inner) });
+	for (const peer of shownPeers) {
+		const name = padEnd(ellipsize(peer.name, nameWidth), nameWidth);
+		const since = peer.waitingSince;
+		const time = since !== undefined && Number.isFinite(since) ? muted(formatElapsed(now - since)) : "";
+		const left = `${fg(palette.teal, name)} ${fg(palette.faint, PEER_WAITING_TASK)}`;
+		const row = { name: peer.name, task: PEER_WAITING_TASK, state: "waiting" as const };
+		rows.push({ text: item(waitingGlyph(), (rest) => agentRow(row, left, time, rest), inner), highlight: true });
+	}
+	const hidden = total - shown.length - shownPeers.length;
+	if (hidden > 0) rows.push(moreDockRow(hidden, inner));
 	const drawn = drawnColors(colors);
-	const section: Section = { title: "agents", color: palette.lilac, right: fg(panelAccent(palette.lilac, drawn), String(running.length)), rows };
+	const section: Section = { title: "agents", color: palette.lilac, right: fg(panelAccent(palette.lilac, drawn), String(total)), rows };
 	return drawSection(section, columns, drawn).map((line) => paint(truncateToWidth(line, columns), colors));
 }
 
